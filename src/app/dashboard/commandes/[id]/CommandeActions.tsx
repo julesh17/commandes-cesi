@@ -51,24 +51,20 @@ export default function CommandeActions({ commande, profile, mailtoLink }: Props
     if (updateError || !updated?.length) {
       setError(updateError ? 'Erreur : ' + updateError.message : 'La commande a changé de statut. Actualisez la page avant de réessayer.');
     } else {
-      const actionLabels: Record<string, string> = {
-        validee: 'Commande validée',
-        refusee: 'Commande refusée',
-        commandee: 'Commande passée',
-        non_commandable: 'Marquée non commandable',
-        colis_arrive: 'Colis arrivé',
-        receptionnee: 'Commande réceptionnée par le groupe',
-      };
-      await supabase.from('historique_commandes').insert({
-        commande_id: commande.id,
-        user_id: profile.id,
-        action: actionLabels[newStatut] || newStatut,
-        details: extraData.motif
-          ? `Motif : ${extraData.motif}`
-          : extraData.prix_reel
-          ? `Prix réel : ${extraData.prix_reel} €`
-          : null,
-      });
+      // Les quatre transitions normales sont journalisées par le trigger
+      // Supabase, y compris les actions groupées. Ne pas les insérer ici
+      // une seconde fois. Les refus et non-commandables restent inchangés.
+      if (newStatut === 'refusee' || newStatut === 'non_commandable') {
+        const { error: historyError } = await supabase.from('historique_commandes').insert({
+          commande_id: commande.id,
+          user_id: profile.id,
+          action: newStatut === 'refusee' ? 'Commande refusée' : 'Marquée non commandable',
+          details: extraData.motif ? `Motif : ${extraData.motif}` : null,
+        });
+        if (historyError) {
+          setError('Le statut a été modifié, mais son historique n’a pas pu être ajouté : ' + historyError.message);
+        }
+      }
       router.refresh();
     }
     setLoading(false);

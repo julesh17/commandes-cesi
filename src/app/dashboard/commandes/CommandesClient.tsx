@@ -187,9 +187,7 @@ export default function CommandesClient({
   };
 
   const executeBulk = async (newStatut: CommandeStatus) => {
-    if (selected.size === 0) return;
-    setBulkLoading(true);
-    setBulkError('');
+    if (selected.size === 0 || bulkLoading || isPending) return;
 
     const previousStatus: Partial<Record<CommandeStatus, CommandeStatus>> = {
       validee: 'en_attente',
@@ -198,40 +196,57 @@ export default function CommandesClient({
       receptionnee: 'colis_arrive',
     };
     const expected = previousStatus[newStatut];
-    if (!expected) { setBulkLoading(false); return; }
+    if (!expected || (newStatut === 'validee' ? !canValidate : !canOrder)) return;
 
-    const affected = selectedCommandes.filter(c => c.statut === expected);
-    const now = new Date().toISOString();
-    const dateMap: Partial<Record<CommandeStatus, string>> = {
-      validee: 'date_validation',
-      commandee: 'date_commande',
-      colis_arrive: 'date_colis_arrive',
-      receptionnee: 'date_reception',
-    };
-    const updates: Record<string, unknown> = { statut: newStatut, date_mise_a_jour: now };
-    if (dateMap[newStatut]) updates[dateMap[newStatut]!] = now;
-    if (newStatut === 'validee') updates.validated_by = profile.id;
-    if (newStatut === 'commandee') updates.ordered_by = profile.id;
+    setBulkLoading(true);
+    setBulkError('');
+    try {
+      const affected = selectedCommandes.filter(c => c.statut === expected);
+      const now = new Date().toISOString();
+      const dateMap: Partial<Record<CommandeStatus, string>> = {
+        validee: 'date_validation',
+        commandee: 'date_commande',
+        colis_arrive: 'date_colis_arrive',
+        receptionnee: 'date_reception',
+      };
+      const updates: Record<string, unknown> = { statut: newStatut, date_mise_a_jour: now };
+      if (dateMap[newStatut]) updates[dateMap[newStatut]!] = now;
+      if (newStatut === 'validee') updates.validated_by = profile.id;
+      if (newStatut === 'commandee') updates.ordered_by = profile.id;
 
-    let failures = 0;
-    if (newStatut === 'commandee') {
-      for (const cmd of affected) {
-        const { data, error } = await supabase.from('commandes').update({
-          ...updates,
-          prix_reel: cmd.prix_reel ?? cmd.prix_estime,
-        }).eq('id', cmd.id).eq('statut', expected).select('id');
-        if (error || !data?.length) failures++;
+      // Le trigger Supabase crée une ligne d'historique pour chaque commande
+      // réellement modifiée, dans la même transaction que son UPDATE.
+      let failures = 0;
+      const errors = new Set<string>();
+      if (newStatut === 'commandee') {
+        for (const cmd of affected) {
+          const { data, error } = await supabase.from('commandes').update({
+            ...updates,
+            prix_reel: cmd.prix_reel ?? cmd.prix_estime,
+          }).eq('id', cmd.id).eq('statut', expected).select('id');
+          if (error || !data?.length) failures++;
+          if (error) errors.add(error.message);
+        }
+      } else if (affected.length > 0) {
+        const { data, error } = await supabase.from('commandes').update(updates)
+          .in('id', affected.map(c => c.id)).eq('statut', expected).select('id');
+        failures = error ? affected.length : affected.length - (data?.length ?? 0);
+        if (error) errors.add(error.message);
       }
-    } else if (affected.length > 0) {
-      const { data, error } = await supabase.from('commandes').update(updates)
-        .in('id', affected.map(c => c.id)).eq('statut', expected).select('id');
-      failures = error ? affected.length : affected.length - (data?.length ?? 0);
-    }
 
-    if (failures > 0) setBulkError(`${failures} commande(s) non mise(s) à jour. Le statut a peut-être changé entre-temps.`);
-    setSelected(new Set());
-    setBulkLoading(false);
-    startTransition(() => router.refresh());
+      if (failures > 0) {
+        const reason = errors.size ? Array.from(errors).join(' ; ') : 'Le statut a peut-être changé entre-temps ou l’accès est non autorisé.';
+        setBulkError(`${failures} commande(s) non mise(s) à jour. ${reason}`);
+      }
+      setSelected(new Set());
+      startTransition(() => router.refresh());
+    } catch {
+      setBulkError('Une erreur inattendue est survenue. Actualisez la page pour vérifier les statuts avant de réessayer.');
+      setSelected(new Set());
+      startTransition(() => router.refresh());
+    } finally {
+      setBulkLoading(false);
+    }
   };
 
   const sortIcon = (col: typeof sortBy) => {
